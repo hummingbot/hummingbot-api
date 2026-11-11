@@ -192,7 +192,10 @@ class CLMMOpenPositionResponse(BaseModel):
         default=None,
         description="Quote amount actually added on-chain (confirmed txs only; the requested amount otherwise)")
     position_rent: Optional[Decimal] = Field(
-        default=None, description="Native token locked as rent for the position account (refunded on close)")
+        default=None, description="Native token locked as rent when the position was opened. Closing refunds only part of it "
+                                  "on some connectors (Raydium CLMM burns the position NFT's mint and metadata "
+                                  "accounts): compare with position_rent_refunded, or read "
+                                  "position_rent_unrecovered on the stored position")
     status: str = Field(default="submitted", description="Transaction status")
 
 

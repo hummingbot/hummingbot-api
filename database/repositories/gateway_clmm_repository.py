@@ -10,6 +10,55 @@ from database.models import GatewayCLMMEvent, GatewayCLMMPosition
 # The event types whose gas_token the pre-ARCH-054 write paths damaged.
 LIQUIDITY_EVENT_TYPES = ("ADD_LIQUIDITY", "REMOVE_LIQUIDITY")
 
+# Wrapped SOL's mint. A position's tokens are stored by symbol when Gateway can resolve
+# one and by address otherwise, so the native token has to be recognised in both forms.
+WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
+
+
+def unrecovered_position_rent(position_rent, position_rent_refunded) -> Optional[Decimal]:
+    """Rent locked on open that the close did not give back, in the chain's native token.
+
+    Closing a position does not always return everything that opening it locked. Raydium
+    CLMM mints a position NFT whose mint and metadata accounts are burned on close, so of
+    0.01836676 SOL locked only 0.00356616 SOL (token account + personal position) comes
+    back, and 0.0148006 SOL is spent for good.
+
+    None unless both figures were measured: a position that is still open has no refund
+    yet, and a NULL column means "not measured", which is not the same as zero.
+    """
+    if position_rent is None or position_rent_refunded is None:
+        return None
+    return Decimal(str(position_rent)) - Decimal(str(position_rent_refunded))
+
+
+def native_token_price_in_quote(network: Optional[str], base_token: Optional[str],
+                                quote_token: Optional[str], price: Optional[float]) -> Optional[float]:
+    """Price of the network's native token in the position's quote token, if the pair gives one.
+
+    Rent is paid in the native token while PnL is reported in the quote token. The
+    position row carries one price, base in quote, so rent can be valued only when the
+    native token is one side of the pair: the base (SOL-USDC, worth `price`) or the quote
+    (X-SOL, worth 1). Any other pair returns None rather than a guess.
+    """
+    from services.gateway_client import get_native_gas_token
+
+    chain = (network or "").split("-")[0]
+    native = get_native_gas_token(chain)
+    if native == "UNKNOWN":
+        return None
+    names = {native, f"W{native}"}
+    if native == "SOL":
+        names.add(WRAPPED_SOL_MINT.upper())
+
+    def is_native(token: Optional[str]) -> bool:
+        return bool(token) and token.upper() in names
+
+    if is_native(quote_token):
+        return 1.0
+    if is_native(base_token) and price and price > 0:
+        return float(price)
+    return None
+
 
 class GatewayCLMMRepository:
     def __init__(self, session: AsyncSession):
@@ -450,6 +499,7 @@ class GatewayCLMMRepository:
     def position_to_dict(self, position: GatewayCLMMPosition) -> Dict:
         """Convert GatewayCLMMPosition model to dictionary format with enhanced PnL calculation."""
         pnl_summary = None
+        unrecovered_rent = unrecovered_position_rent(position.position_rent, position.position_rent_refunded)
 
         # Get prices for PnL calculation
         entry_price = float(position.entry_price) if position.entry_price is not None else None
@@ -485,8 +535,19 @@ class GatewayCLMMRepository:
             # Impermanent loss (negative = loss due to LP vs holding)
             impermanent_loss_quote = current_lp_value_quote - hodl_value_quote
 
-            # Total P&L
-            total_pnl_quote = current_total_value_quote - initial_value_quote
+            # Rent the close did not give back, valued in quote. It is a cost of holding
+            # the position like any other, and on a small position it can be the largest
+            # one. None when it was not measured, the position is still open, or the pair
+            # has no native-token side to price it with: PnL is then left as it was.
+            unrecovered_rent_quote = None
+            if unrecovered_rent is not None:
+                native_price = native_token_price_in_quote(
+                    position.network, position.base_token, position.quote_token, current_price)
+                if native_price is not None:
+                    unrecovered_rent_quote = float(unrecovered_rent) * native_price
+
+            # Total P&L, net of unrecovered rent when it can be valued
+            total_pnl_quote = current_total_value_quote - initial_value_quote - (unrecovered_rent_quote or 0)
             total_pnl_pct = (total_pnl_quote / initial_value_quote * 100) if initial_value_quote > 0 else 0
 
             # Price change
@@ -536,6 +597,10 @@ class GatewayCLMMRepository:
                 "total_fees_quote": round(total_fees_quote, 8),
                 "total_fees_value_quote": round(total_fees_value_quote, 8),
 
+                # Rent not refunded on close, in quote (already subtracted from total_pnl_quote)
+                "unrecovered_rent_quote": (round(unrecovered_rent_quote, 8)
+                                           if unrecovered_rent_quote is not None else None),
+
                 # HODL comparison
                 "hodl_value_quote": round(hodl_value_quote, 8),
 
@@ -576,6 +641,9 @@ class GatewayCLMMRepository:
             "position_rent": float(position.position_rent) if position.position_rent is not None else None,
             "position_rent_refunded": (float(position.position_rent_refunded)
                                        if position.position_rent_refunded is not None else None),
+            # position_rent - position_rent_refunded, in the native token. Not all rent
+            # comes back: see unrecovered_position_rent.
+            "position_rent_unrecovered": float(unrecovered_rent) if unrecovered_rent is not None else None,
             "base_token_amount": float(position.base_token_amount),
             "quote_token_amount": float(position.quote_token_amount),
             "in_range": position.in_range,
