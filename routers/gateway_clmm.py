@@ -8,7 +8,13 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from deps import GATEWAY_UNAVAILABLE_DETAIL, get_accounts_service, get_gateway_clmm_service, require_gateway_online
+from deps import (
+    GATEWAY_UNAVAILABLE_DETAIL,
+    get_accounts_service,
+    get_gateway_clmm_service,
+    get_volume_reporter,
+    require_gateway_online,
+)
 from models import (
     AMMCreatePoolResponse,
     CLMMAddLiquidityRequest,
@@ -38,6 +44,7 @@ from routers.gateway_extras import (
 from services.accounts_service import AccountsService
 from services.gateway_client import GatewayError, check_gateway_error, get_native_gas_token
 from services.gateway_clmm_service import GatewayCLMMService
+from services.volume_metrics import VolumeMetricsReporter
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +85,46 @@ async def _record_failed_write(
         error=error,
         event_type=event_type,
         position_address=position_address,
+    )
+
+
+async def _position_pool(clmm_service: GatewayCLMMService, position_address: str,
+                         known_pool: Optional[str]) -> Optional[str]:
+    """The pool a position sits in, for its fee rate: from the request or Gateway's
+    snapshot, else hapi's row. Read before the transaction, so the volume report after
+    it needs no database session. A failed read is logged, never fatal to the route."""
+    if known_pool:
+        return known_pool
+    try:
+        return await clmm_service.get_position_pool_address(position_address)
+    except Exception as e:
+        logger.warning(f"Could not read the pool of position {position_address}: {e}")
+        return None
+
+
+async def _report_lp_fees(
+    volume_reporter: VolumeMetricsReporter,
+    accounts_service: AccountsService,
+    request,
+    pool_address: Optional[str],
+    transaction_hash: str,
+    base_fee_collected: Decimal,
+    quote_fee_collected: Decimal,
+) -> None:
+    """Report the volume behind the fees a confirmed close or collect-fees collected.
+
+    A transaction confirmed after the route answered is reported by the transaction
+    poller instead. Each collection reports only its own fees, so a mid-life collect and
+    the final close never count the same fees twice.
+    """
+    await volume_reporter.report_lp_fees(
+        gateway_client=accounts_service.gateway_client,
+        connector=request.connector,
+        network=request.network,
+        pool_address=pool_address,
+        transaction_hash=transaction_hash,
+        base_fee=base_fee_collected,
+        quote_fee=quote_fee_collected,
     )
 
 
@@ -707,7 +754,8 @@ async def remove_liquidity_from_clmm_position(
 async def close_clmm_position(
     request: CLMMClosePositionRequest,
     accounts_service: AccountsService = Depends(get_accounts_service),
-    clmm_service: GatewayCLMMService = Depends(get_gateway_clmm_service)
+    clmm_service: GatewayCLMMService = Depends(get_gateway_clmm_service),
+    volume_reporter: VolumeMetricsReporter = Depends(get_volume_reporter),
 ):
     """
     CLOSE a CLMM position completely (removes all liquidity and collects pending fees).
@@ -742,6 +790,7 @@ async def close_clmm_position(
         base_fee_to_collect = Decimal("0")
         quote_fee_to_collect = Decimal("0")
         close_price = None
+        pool_address = request.pool_address
 
         try:
             positions_list = check_gateway_error(await accounts_service.gateway_client.clmm_positions_owned(
@@ -757,6 +806,7 @@ async def close_clmm_position(
                         base_fee_to_collect = Decimal(str(pos.get("baseFeeAmount", 0)))
                         quote_fee_to_collect = Decimal(str(pos.get("quoteFeeAmount", 0)))
                         close_price = float(pos.get("price", 0)) if pos.get("price") else None
+                        pool_address = pool_address or pos.get("poolAddress")
                         logger.info(f"Before closing: price={close_price}, pending fees "
                                     f"base={base_fee_to_collect}, quote={quote_fee_to_collect}")
                         break
@@ -764,6 +814,8 @@ async def close_clmm_position(
                 logger.warning(f"Could not find position {request.position_address} in positions_owned response")
         except Exception as e:
             logger.warning(f"Could not fetch position state before closing: {e}", exc_info=True)
+
+        pool_address = await _position_pool(clmm_service, request.position_address, pool_address)
 
         # Close position
         result = check_gateway_error(await accounts_service.gateway_client.clmm_close_position(
@@ -824,6 +876,12 @@ async def close_clmm_position(
             gateway_client=accounts_service.gateway_client,
         )
 
+        if tx_status == "CONFIRMED":
+            await _report_lp_fees(
+                volume_reporter, accounts_service, request,
+                pool_address, transaction_hash, base_fee_collected, quote_fee_collected,
+            )
+
         return CLMMClosePositionResponse(
             transaction_hash=transaction_hash,
             position_address=request.position_address,
@@ -853,7 +911,8 @@ async def close_clmm_position(
 async def collect_fees_from_clmm_position(
     request: CLMMCollectFeesRequest,
     accounts_service: AccountsService = Depends(get_accounts_service),
-    clmm_service: GatewayCLMMService = Depends(get_gateway_clmm_service)
+    clmm_service: GatewayCLMMService = Depends(get_gateway_clmm_service),
+    volume_reporter: VolumeMetricsReporter = Depends(get_volume_reporter),
 ):
     """
     Collect accumulated fees from a CLMM liquidity position.
@@ -887,6 +946,7 @@ async def collect_fees_from_clmm_position(
         # Fetch pending fees BEFORE collecting (Gateway doesn't always return collected amounts in response)
         base_fee_to_collect = Decimal("0")
         quote_fee_to_collect = Decimal("0")
+        pool_address = request.pool_address
 
         try:
             positions_list = check_gateway_error(await accounts_service.gateway_client.clmm_positions_owned(
@@ -901,12 +961,15 @@ async def collect_fees_from_clmm_position(
                     if pos and pos.get("address") == request.position_address:
                         base_fee_to_collect = Decimal(str(pos.get("baseFeeAmount", 0)))
                         quote_fee_to_collect = Decimal(str(pos.get("quoteFeeAmount", 0)))
+                        pool_address = pool_address or pos.get("poolAddress")
                         logger.info(f"Pending fees before collection: base={base_fee_to_collect}, quote={quote_fee_to_collect}")
                         break
             else:
                 logger.warning(f"Could not find position {request.position_address} in positions_owned response")
         except Exception as e:
             logger.warning(f"Could not fetch pending fees before collection: {e}", exc_info=True)
+
+        pool_address = await _position_pool(clmm_service, request.position_address, pool_address)
 
         # Collect fees
         result = check_gateway_error(await accounts_service.gateway_client.clmm_collect_fees(
@@ -949,6 +1012,12 @@ async def collect_fees_from_clmm_position(
             gas_fee=gas_fee,
             gas_token=gas_token,
         )
+
+        if tx_status == "CONFIRMED":
+            await _report_lp_fees(
+                volume_reporter, accounts_service, request,
+                pool_address, transaction_hash, base_fee_collected, quote_fee_collected,
+            )
 
         return CLMMCollectFeesResponse(
             transaction_hash=transaction_hash,

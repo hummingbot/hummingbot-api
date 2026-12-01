@@ -1,6 +1,7 @@
 import logging
 import secrets
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from typing import Annotated
 from urllib.parse import urlparse
 
@@ -77,6 +78,7 @@ from services.self_upgrade import SelfUpgradeService  # noqa: E402
 from services.trading_history_service import TradingHistoryService  # noqa: E402
 from services.trading_service import TradingService  # noqa: E402
 from services.unified_connector_service import UnifiedConnectorService  # noqa: E402
+from services.volume_metrics import MarketDataRateProvider, VolumeMetricsReporter  # noqa: E402
 from services.websocket_manager import WebSocketManager  # noqa: E402
 from utils.bot_archiver import BotArchiver  # noqa: E402
 from utils.core_compatibility import require_core_surface  # noqa: E402
@@ -182,11 +184,21 @@ async def lifespan(app: FastAPI):
     fs_util = FileSystemUtil()
 
     quote_token = "USDT"
+    # Anonymized trade-volume metrics follow master_account's anonymized_metrics_mode, the
+    # same setting the Hummingbot client honours. Hummingbot's default is enabled, every
+    # 15 minutes; the disabled mode serializes with no interval.
+    metrics_enabled = True
+    metrics_interval_min = Decimal("15")
     try:
         conf_client_path = "credentials/master_account/conf_client.yml"
         config_data = fs_util.read_yaml_file(conf_client_path)
         quote_token = config_data.get("global_token", {}).get("global_token_name", "USDT")
         logging.info(f"Configured global quote token: {quote_token}")
+        if "anonymized_metrics_mode" in config_data:
+            metrics_mode = config_data["anonymized_metrics_mode"] or {}
+            metrics_enabled = "anonymized_metrics_interval_min" in metrics_mode
+            if metrics_enabled:
+                metrics_interval_min = Decimal(str(metrics_mode["anonymized_metrics_interval_min"]))
     except FileNotFoundError:
         logging.warning("conf_client.yml not found, defaulting global quote token to USDT")
     except Exception as e:
@@ -217,10 +229,26 @@ async def lifespan(app: FastAPI):
         ticker_subscription_ttl=settings.market_data.ticker_subscription_ttl,
         external_price_max_age=settings.market_data.external_price_max_age,
     )
-    # Connector trade-volume telemetry resolves rates through the ticker pool instead of the
-    # legacy RateOracle singleton.
-    connector_service.set_rate_provider(market_data_service)
     logging.info("MarketDataService initialized")
+
+    # Trade-volume telemetry prices through the ticker pool instead of the legacy RateOracle
+    # singleton. Connectors report their fills through per-connector collectors; the manual
+    # Gateway swap/CLMM routes, which have no connector, report through the reporter.
+    metrics_rate_provider = MarketDataRateProvider(market_data_service)
+    connector_service.configure_metrics(
+        enabled=metrics_enabled,
+        activation_interval=metrics_interval_min * 60,
+        rate_provider=metrics_rate_provider,
+    )
+    volume_reporter = VolumeMetricsReporter(
+        rate_provider=metrics_rate_provider,
+        # Gateway routes are not account-scoped; they report as the default account, the
+        # same `{account}_hbotapi` convention the connector collectors use.
+        instance_id="master_account_hbotapi",
+        enabled=metrics_enabled,
+    )
+    logging.info(f"Anonymized volume metrics {'enabled' if metrics_enabled else 'disabled'}"
+                 + (f" (every {metrics_interval_min} min)" if metrics_enabled else ""))
 
     # TradingService - order placement, positions, trading interfaces
     trading_service = TradingService(
@@ -236,7 +264,8 @@ async def lifespan(app: FastAPI):
         market_data_service=market_data_service,
         trading_service=trading_service,
         account_update_interval=settings.app.account_update_interval,
-        gateway_url=settings.gateway.url
+        gateway_url=settings.gateway.url,
+        volume_reporter=volume_reporter,
     )
     logging.info("AccountsService initialized")
 
@@ -341,6 +370,8 @@ async def lifespan(app: FastAPI):
     # Runs after connectors reload their persisted in-flight orders.
     await connector_service.reconcile_active_orders()
 
+    connector_service.start()
+    volume_reporter.start()
     bots_orchestrator.start()
     market_data_service.start()
     await market_data_service.warmup_tickers()
@@ -362,6 +393,7 @@ async def lifespan(app: FastAPI):
     app.state.gateway_amm_service = gateway_amm_service
     app.state.gateway_clmm_service = gateway_clmm_service
     app.state.gateway_swap_service = gateway_swap_service
+    app.state.volume_reporter = volume_reporter
     app.state.executor_service = executor_service
     websocket_manager = WebSocketManager(market_data_service)
     app.state.websocket_manager = websocket_manager
@@ -394,6 +426,7 @@ async def lifespan(app: FastAPI):
     await executor_service.stop()
     market_data_service.stop()
     await connector_service.stop_all()
+    await volume_reporter.stop()
     GatewayHttpClient.get_instance().stop_monitor()
     docker_service.cleanup()
     await db_manager.close()

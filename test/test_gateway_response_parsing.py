@@ -238,7 +238,7 @@ CLMM_WRITES = [
 
 
 def _record_clmm_write(route, body, gateway_method, gateway_response):
-    from deps import get_accounts_service, get_gateway_clmm_service
+    from deps import get_accounts_service, get_gateway_clmm_service, get_volume_reporter
     from routers import gateway_clmm
 
     _FakeRepo.events = []
@@ -256,6 +256,7 @@ def _record_clmm_write(route, body, gateway_method, gateway_response):
     app.include_router(gateway_clmm.router)
     app.dependency_overrides[get_accounts_service] = lambda: SimpleNamespace(gateway_client=gateway_client)
     app.dependency_overrides[get_gateway_clmm_service] = lambda: _fake_clmm_service()
+    app.dependency_overrides[get_volume_reporter] = lambda: SimpleNamespace(report_lp_fees=AsyncMock())
 
     response = TestClient(app, raise_server_exceptions=False).post(route, json=body)
     assert response.status_code == 200, response.text

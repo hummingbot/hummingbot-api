@@ -11,6 +11,7 @@ given its grace window before it counts as dropped, and a position is only close
 the consecutive-miss gate says so.
 """
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -29,9 +30,10 @@ def _poller(poll_result=None, position_info=None):
         poll_transaction=AsyncMock(return_value=poll_result),
         clmm_position_info=AsyncMock(return_value=position_info),
     )
-    poller.swap_service = SimpleNamespace(update_swap_status=AsyncMock())
+    poller.swap_service = SimpleNamespace(update_swap_status=AsyncMock(return_value=True))
+    poller.volume_reporter = SimpleNamespace(report_swap=AsyncMock(), report_lp_fees=AsyncMock())
     poller.clmm_service = SimpleNamespace(
-        record_event_confirmed=AsyncMock(),
+        record_event_confirmed=AsyncMock(return_value=True),
         update_event_status=AsyncMock(),
         mark_position_closed=AsyncMock(),
         record_position_state=AsyncMock(),
@@ -44,6 +46,14 @@ def _swap(age_seconds=10):
         "transaction_hash": "TX",
         "network": "solana-mainnet-beta",
         "timestamp": datetime.now(timezone.utc) - timedelta(seconds=age_seconds),
+        # A SELL recorded while pending: the base leg is the request, the quote leg a 0
+        # placeholder.
+        "connector": "jupiter",
+        "base_token": "SOL",
+        "quote_token": "USDC",
+        "side": "SELL",
+        "input_amount": Decimal("0.5"),
+        "output_amount": Decimal("0"),
     }
 
 
@@ -53,6 +63,11 @@ def _event(age_seconds=10, network="solana-mainnet-beta"):
         "network": network,
         "position_address": "POS",
         "timestamp": datetime.now(timezone.utc) - timedelta(seconds=age_seconds),
+        "event_type": "CLOSE",
+        "connector": "meteora",
+        "pool_address": "POOL",
+        "base_fee_collected": Decimal("0.01"),
+        "quote_fee_collected": Decimal("0.5"),
     }
 
 
@@ -80,6 +95,25 @@ async def test_a_confirmed_swap_is_recorded_with_its_gas():
     assert written["status"] == "CONFIRMED"
     assert float(written["gas_fee"]) == 0.000005
     assert written["gas_token"] == "SOL"
+
+    # A route swap that confirms here reports its volume here, from the base leg only.
+    reported = poller.volume_reporter.report_swap.await_args.kwargs
+    assert (reported["connector"], reported["base"], reported["base_amount"]) == ("jupiter", "SOL", Decimal("0.5"))
+    assert reported["quote_amount"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_confirmation_that_was_not_written_is_not_reported():
+    # The row stays SUBMITTED and is polled again; reporting now would count it twice.
+    poller = _poller({"txStatus": 1})
+    poller.swap_service.update_swap_status.return_value = False
+    poller.clmm_service.record_event_confirmed.return_value = False
+
+    await poller._poll_swap_transaction(_swap())
+    await poller._poll_clmm_event_transaction(_event())
+
+    poller.volume_reporter.report_swap.assert_not_awaited()
+    poller.volume_reporter.report_lp_fees.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -126,6 +160,11 @@ async def test_a_confirmed_event_is_booked_against_its_position():
     assert written["transaction_hash"] == "TX"
     assert float(written["gas_fee"]) == 0.000011772
     poller.clmm_service.update_event_status.assert_not_awaited()
+
+    # A close that confirms here reports the fees it collected, against its pool.
+    reported = poller.volume_reporter.report_lp_fees.await_args.kwargs
+    assert (reported["connector"], reported["pool_address"]) == ("meteora", "POOL")
+    assert (reported["base_fee"], reported["quote_fee"]) == (Decimal("0.01"), Decimal("0.5"))
 
 
 @pytest.mark.asyncio

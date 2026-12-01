@@ -35,12 +35,15 @@ class GatewayTransactionPoller:
         self,
         db_manager: AsyncDatabaseManager,
         gateway_client: GatewayClient,
+        volume_reporter,
         poll_interval: int = 10,  # Poll every 10 seconds for transactions
         position_poll_interval: int = 300,  # Poll every 5 minutes for positions
         max_retry_age: int = 3600  # Stop retrying after 1 hour
     ):
         self.db_manager = db_manager
         self.gateway_client = gateway_client
+        # Reports the volume of route-made swaps and fee collections that confirm here.
+        self.volume_reporter = volume_reporter
         # Every row this poller reads or writes goes through the same services the
         # /gateway/clmm and /gateway/swap routes persist through, so a position it
         # discovers has the same shape as one a route opened. Constructed here rather
@@ -182,12 +185,18 @@ class GatewayTransactionPoller:
                 # and 0 placeholders after confirmation. Backfilling requires parsing
                 # balance changes from txData (deferred by design).
                 logger.info(f"Swap transaction confirmed: {transaction_hash}")
-                await self.swap_service.update_swap_status(
+                written = await self.swap_service.update_swap_status(
                     transaction_hash=transaction_hash,
                     status="CONFIRMED",
                     gas_fee=gas_fee,
                     gas_token=status_result.get("gas_token")
                 )
+                # Only rows the /gateway/swap routes recorded as SUBMITTED reach here:
+                # executor swaps are written CONFIRMED and their connector reports them.
+                # Reported only once the row left SUBMITTED, or the next cycle would poll
+                # and report it again.
+                if written:
+                    await self._report_confirmed_swap(swap)
             elif status == "FAILED":
                 # A landed-but-failed tx still paid gas — record it.
                 logger.warning(f"Swap transaction failed: {transaction_hash}")
@@ -218,6 +227,24 @@ class GatewayTransactionPoller:
 
         except Exception as e:
             logger.error(f"Error polling swap transaction {transaction_hash}: {e}")
+
+    async def _report_confirmed_swap(self, swap: Dict):
+        """Report a route swap that confirmed after the route answered.
+
+        Such a row keeps the request-side leg only: the base amount (SELL: input, BUY:
+        output), with the quote leg a 0 placeholder.
+        """
+        base_amount = swap["input_amount"] if swap["side"] == "SELL" else swap["output_amount"]
+        quote_amount = swap["output_amount"] if swap["side"] == "SELL" else swap["input_amount"]
+        await self.volume_reporter.report_swap(
+            gateway_client=self.gateway_client,
+            connector=swap["connector"],
+            transaction_hash=swap["transaction_hash"],
+            base=swap["base_token"],
+            quote=swap["quote_token"],
+            base_amount=base_amount,
+            quote_amount=quote_amount if quote_amount > 0 else None,
+        )
 
     async def _poll_clmm_event_transaction(self, event: Dict):
         """Poll a specific CLMM event transaction status."""
@@ -255,11 +282,21 @@ class GatewayTransactionPoller:
                 logger.info(f"CLMM event transaction confirmed: {transaction_hash}")
                 # Marks the event CONFIRMED and applies what it owes its position
                 # (fees booked, capital added or withdrawn, a close finalised).
-                await self.clmm_service.record_event_confirmed(
+                written = await self.clmm_service.record_event_confirmed(
                     transaction_hash=transaction_hash,
                     gas_fee=gas_fee,
                     gas_token=status_result.get("gas_token")
                 )
+                if written and event["event_type"] in ("CLOSE", "COLLECT_FEES"):
+                    await self.volume_reporter.report_lp_fees(
+                        gateway_client=self.gateway_client,
+                        connector=event["connector"],
+                        network=event["network"],
+                        pool_address=event["pool_address"],
+                        transaction_hash=transaction_hash,
+                        base_fee=event["base_fee_collected"],
+                        quote_fee=event["quote_fee_collected"],
+                    )
             elif status == "FAILED":
                 logger.warning(f"CLMM event transaction failed: {transaction_hash}")
                 await self.clmm_service.update_event_status(
