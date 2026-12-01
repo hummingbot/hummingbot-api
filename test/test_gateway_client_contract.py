@@ -164,6 +164,24 @@ async def test_quote_swap_omits_slippage_when_unset(client_and_calls):
 
 
 @pytest.mark.asyncio
+async def test_a_router_swap_sends_no_connector_specific_default(client_and_calls):
+    """The generated router model defaults approximateIfNoExactOut to True; sending that
+    default made Gateway reject every uniswap/0x/pancakeswap router swap, since the field
+    is only accepted by the Solana routers. Only fields the caller set go out."""
+    client, calls = client_and_calls
+    await client.quote_swap(
+        connector="uniswap/router", chain_network="ethereum-mainnet",
+        base_asset="USDC", quote_asset="WETH", amount=4, side="SELL",
+    )
+    await client.execute_swap(
+        connector="uniswap/router", chain_network="ethereum-mainnet", wallet_address="0xW",
+        base_asset="USDC", quote_asset="WETH", amount=4, side="SELL",
+    )
+    assert "approximateIfNoExactOut" not in calls[0]["params"]
+    assert "approximateIfNoExactOut" not in calls[1]["json"]
+
+
+@pytest.mark.asyncio
 async def test_quote_swap_extra_params_bool_as_query_string(client_and_calls):
     """approximateIfNoExactOut rides extra_params; aiohttp needs query values as strings,
     and Gateway's schema coerces 'false' back to boolean."""

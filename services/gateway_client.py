@@ -82,13 +82,16 @@ def _query(request: Any) -> Dict[str, str]:
     """A request model as query parameters.
 
     Everything is stringified because aiohttp rejects a non-string query value, and
-    Gateway coerces the strings back per its schema. Fields left as None are dropped:
-    Gateway applies its own default for an absent parameter, which is not the same as
-    being told the value is null.
+    Gateway coerces the strings back per its schema. Only fields the caller set are
+    sent, and None is dropped: Gateway applies its own default for an absent parameter,
+    which is not the same as being told the value is null. A generated model's own
+    default is Gateway's default at generation time, so sending it asserts a value no
+    caller chose — and Gateway rejects a connector-specific default (such as the router's
+    approximateIfNoExactOut) on a connector that does not take it.
     """
     return {
         key: _wire_str(value)
-        for key, value in request.model_dump(by_alias=True, exclude_none=True).items()
+        for key, value in request.model_dump(by_alias=True, exclude_none=True, exclude_unset=True).items()
     }
 
 
@@ -98,11 +101,12 @@ def _body(request: Any) -> Dict[str, Any]:
     Dumped in python mode and widened here rather than with ``mode="json"``, which
     renders Decimal as a string. Gateway declares these fields as `type: number` — its
     `decimal` format tells a client to *hold* the value as a decimal, not to send it as
-    text — so a string would arrive as the wrong JSON type.
+    text — so a string would arrive as the wrong JSON type. Only fields the caller set
+    are sent; see ``_query``.
     """
     return {
         key: (float(value) if isinstance(value, Decimal) else value)
-        for key, value in request.model_dump(by_alias=True, exclude_none=True).items()
+        for key, value in request.model_dump(by_alias=True, exclude_none=True, exclude_unset=True).items()
     }
 
 
