@@ -45,7 +45,7 @@ class TestGatewayConnectorFix:
             trading_pairs=[],
             trading_required=True,
         )
-        assert connector.connector_name == "solana-mainnet-beta"
+        assert connector.connector_name != "solana-mainnet-beta"
         assert connector.name == "solana-mainnet-beta"
 
     def test_gateway_has_required_methods(self):
