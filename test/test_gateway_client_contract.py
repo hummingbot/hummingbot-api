@@ -525,3 +525,25 @@ async def test_clmm_create_pool_meteora_extras(client_and_calls):
     assert c["json"]["feeBps"] == 20
     assert c["json"]["initialPrice"] == 100.0
     assert "ammConfigIndex" not in c["json"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_token_symbol_matches_an_evm_address_in_any_case(client_and_calls):
+    """Gateway lists EVM tokens lowercase and pool-info returns them checksummed; the two
+    name the same token. Solana's base58 addresses are case-sensitive and must stay exact."""
+    client, _ = client_and_calls
+
+    async def tokens(chain, network):
+        return {"tokens": [
+            {"symbol": "WETH", "address": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"},
+            {"symbol": "SOL", "address": "So11111111111111111111111111111111111111112"},
+        ]}
+    client.get_tokens = tokens
+
+    assert await client.resolve_token_symbol(
+        "ethereum", "mainnet", "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2") == "WETH"
+    assert await client.resolve_token_symbol(
+        "solana", "mainnet-beta", "So11111111111111111111111111111111111111112") == "SOL"
+    assert await client.resolve_token_symbol(
+        "solana", "mainnet-beta", "so11111111111111111111111111111111111111112") == \
+        "so11111111111111111111111111111111111111112"
