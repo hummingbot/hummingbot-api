@@ -11,6 +11,66 @@ from hummingbot.core.data_type.common import PositionMode
 logger = logging.getLogger(__name__)
 
 
+def _optional_price(value: Any) -> Optional[float]:
+    """A venue price, or None for a blank or the ``"0"`` Binance uses as 'none'."""
+    if value is None or value == "":
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number == 0:
+        return None
+    return number
+
+
+def _stored_price(position: Any, name: str) -> Optional[float]:
+    """A price the connector kept on the position, when this install stores one."""
+    return _optional_price(getattr(position, name, None))
+
+
+def merge_position_risk(positions: List[Dict], risk_by_key: Dict[tuple, Dict]) -> None:
+    """Copy liquidation, mark and margin type onto rows the connector dropped.
+
+    Keyed by ``(trading_pair, position side)``. A row with no matching risk
+    line is left alone, so a connector that already filled the prices stays
+    as it was.
+    """
+    for position in positions:
+        row = risk_by_key.get((position.get("trading_pair", ""), position.get("side", "")))
+        if not isinstance(row, dict):
+            continue
+        position["liquidation_price"] = _optional_price(row.get("liquidationPrice"))
+        position["mark_price"] = _optional_price(row.get("markPrice"))
+        margin = row.get("marginType")
+        position["margin_type"] = str(margin) if margin else None
+
+
+async def _attach_binance_risk(connector: Any, positions: List[Dict]) -> None:
+    """Read ``v2/positionRisk`` once and attach the prices Position discarded."""
+    try:
+        rows = await connector._api_get(path_url="v2/positionRisk", is_auth_required=True)
+    except Exception as exc:
+        logger.warning("Could not read Binance position risk: %s", exc)
+        return
+    if not isinstance(rows, list):
+        return
+    index: Dict[tuple, Dict] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        symbol = row.get("symbol")
+        if not symbol:
+            continue
+        try:
+            pair = await connector.trading_pair_associated_to_exchange_symbol(symbol)
+        except Exception:
+            continue
+        side = str(row.get("positionSide") or "BOTH")
+        index[(pair, side)] = row
+    merge_position_risk(positions, index)
+
+
 def _reads_position_mode(connector: PerpetualDerivativePyBase) -> bool:
     """Whether the connector can ask the exchange for the account's position mode."""
     return (type(connector)._fetch_account_position_mode
@@ -271,11 +331,21 @@ class PerpetualTradingService:
                     "entry_price": float(position_info.entry_price) if hasattr(position_info, 'entry_price') else None,
                     "unrealized_pnl": float(position_info.unrealized_pnl) if hasattr(position_info, 'unrealized_pnl') else None,
                     "leverage": float(position_info.leverage) if hasattr(position_info, 'leverage') else None,
+                    "liquidation_price": _stored_price(position_info, "liquidation_price"),
+                    "mark_price": _stored_price(position_info, "mark_price"),
                 }
 
                 # Only include positions with non-zero amounts
                 if position_dict["amount"] != 0:
                     positions.append(position_dict)
+
+            # The installed connector builds Position without the liquidation
+            # price even though positionRisk already returned it. One extra read
+            # fills the gap until that connector is what this process imports.
+            if connector_name == "binance_perpetual" and any(
+                row.get("liquidation_price") is None for row in positions
+            ):
+                await _attach_binance_risk(connector, positions)
 
             return positions
 
