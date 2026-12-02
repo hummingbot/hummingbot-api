@@ -16,16 +16,14 @@ Gateway confirmed it in the response, otherwise by ``GatewayTransactionPoller`` 
 moves the row from SUBMITTED to CONFIRMED.
 """
 import asyncio
+import json
 import logging
+import platform
 from decimal import Decimal
 from typing import Optional
 
 import aiohttp
-from hummingbot.connector.connector_metrics_collector import (
-    MetricsCollector,
-    lp_position_volume_quote,
-    trade_volume_metric_request,
-)
+from hummingbot.connector.connector_metrics_collector import CLIENT_VERSION, MetricsCollector
 from hummingbot.connector.utils import split_hb_trading_pair
 from hummingbot.logger.log_server_client import LogServerClient
 
@@ -34,6 +32,50 @@ from services.gateway_client import check_gateway_error
 logger = logging.getLogger(__name__)
 
 VALUATION_TOKEN = "USDT"
+METRICS_SERVER_URL_PATH = "/client_metrics"
+TRADE_VOLUME_METRIC_NAME = "filled_usdt_volume"
+
+
+def lp_position_volume_quote(base_fee: Decimal, quote_fee: Decimal, price: Decimal, fee_pct: Decimal) -> Decimal:
+    """The swap volume, in quote, that paid the fees an LP position earned.
+
+    Fees are a fixed fraction of the volume that crossed the position, so
+    volume = fees_in_quote / fee_rate, the formula ``LPExecutor.filled_amount_quote`` uses.
+
+    :param fee_pct: the pool's fee rate as a PERCENT (Gateway's feePct), e.g. 0.04 for 4 bps
+    :raises ValueError: when fee_pct or price is not positive
+    """
+    if fee_pct <= 0:
+        raise ValueError(f"LP volume needs a positive pool fee rate, got fee_pct={fee_pct}")
+    if price <= 0:
+        raise ValueError(f"LP volume needs a positive price to value base fees, got price={price}")
+    return (base_fee * price + quote_fee) / (fee_pct / Decimal("100"))
+
+
+def trade_volume_metric_request(log_server_url: str, instance_id: str, exchange: str, volume_usdt: Decimal) -> dict:
+    """The log-server request that reports ``volume_usdt`` of filled volume on ``exchange``.
+
+    The same request ``TradeVolumeMetricCollector`` sends for connector fills.
+    """
+    return {
+        "url": f"{log_server_url}{METRICS_SERVER_URL_PATH}",
+        "method": "POST",
+        "request_obj": {
+            "headers": {"Content-Type": "application/json"},
+            "data": json.dumps({
+                "source": "hummingbot",
+                "name": TRADE_VOLUME_METRIC_NAME,
+                "instance_id": instance_id,
+                "exchange": exchange,
+                "version": CLIENT_VERSION,
+                "system": f"{platform.system()} {platform.release()}({platform.platform()})",
+                "value": str(volume_usdt)}),
+            "params": {"ddtags": f"instance_id:{instance_id},"
+                                 f"client_version:{CLIENT_VERSION},"
+                                 f"type:metrics",
+                       "ddsource": "hummingbot-client"},
+        },
+    }
 
 
 class MarketDataRateProvider:
