@@ -1,5 +1,6 @@
 import logging
 import os
+import sqlite3
 from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
@@ -9,6 +10,7 @@ from models import StartBotAction, StopBotAction, V2ControllerDeployment, V2Scri
 from services.bots_orchestrator import BotsOrchestrator
 from services.docker_service import DockerService
 from utils.bot_archiver import BotArchiver
+from utils.bot_instance_orders import read_instance_orders
 from utils.file_system import fs_util
 
 # Create module-specific logger
@@ -180,6 +182,24 @@ async def get_bot_history(
         timeout=timeout
     )
     return {"status": "success", "response": response}
+
+
+@router.get("/{bot_name}/orders")
+def get_bot_orders(bot_name: str):
+    """
+    Resting orders from the bot container's own sqlite.
+
+    The trading-order endpoints read this API process's connector. A deployed
+    bot writes its orders into its instance database instead, so this is the
+    list the bot page shows. Finished orders stay in that database and are
+    not returned.
+    """
+    try:
+        return read_instance_orders(bot_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except sqlite3.OperationalError:
+        raise HTTPException(status_code=503, detail="Bot order database is busy")
 
 
 @router.post("/start-bot")
