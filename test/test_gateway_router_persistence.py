@@ -20,7 +20,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from deps import get_accounts_service, get_gateway_clmm_service, get_gateway_swap_service
+from deps import get_accounts_service, get_gateway_clmm_service, get_gateway_swap_service, get_volume_reporter
 from routers import gateway_clmm, gateway_swap
 from services.gateway_clmm_service import GatewayCLMMService
 from services.gateway_swap_service import GatewaySwapService
@@ -133,6 +133,8 @@ def _client(accounts_service, clmm_service=None, swap_service=None):
     app.dependency_overrides[get_accounts_service] = lambda: accounts_service
     app.dependency_overrides[get_gateway_clmm_service] = lambda: clmm_service
     app.dependency_overrides[get_gateway_swap_service] = lambda: swap_service
+    app.dependency_overrides[get_volume_reporter] = lambda: SimpleNamespace(
+        report_swap=AsyncMock(), report_lp_fees=AsyncMock())
     return TestClient(app, raise_server_exceptions=False)
 
 
