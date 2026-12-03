@@ -93,9 +93,16 @@ async def get_candles(request: Request, candles_config: CandlesConfigRequest):
         timeout = settings.market_data.candles_ready_timeout
         start = time.time()
         while not candles_feed.ready:
+            # A request for more records may have replaced (and stopped) this feed while it was
+            # starting. Follow the replacement instead of waiting on a feed that will never fill.
+            current_feed = market_data_service.get_registered_candle_feed(candles_cfg)
+            if current_feed is not None and current_feed is not candles_feed:
+                candles_feed = current_feed
+                continue
             if time.time() - start > timeout:
-                # Clean up the stale feed so it doesn't stay cached
-                market_data_service.stop_candle_feed(candles_cfg)
+                # Clean up the stale feed so it doesn't stay cached, but only if it is still the
+                # registered one: never stop a replacement that other requests are using.
+                market_data_service.stop_candle_feed(candles_cfg, feed=candles_feed)
                 raise HTTPException(
                     status_code=504,
                     detail=f"Candle feed for {candles_config.connector_name} "
