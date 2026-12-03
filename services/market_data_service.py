@@ -484,7 +484,9 @@ class MarketDataService:
 
         On first creation the trading pair is validated (exchange data load + a one-candle
         REST probe). Cached feeds are returned directly, so repeated requests for the same
-        feed pay no extra REST cost and never re-initialize exchange data.
+        feed pay no extra REST cost and never re-initialize exchange data. A cached feed holding
+        fewer records than requested is replaced by a larger one (without re-validation), so the
+        first caller's max_records does not cap later callers.
 
         Args:
             config: CandlesConfig for the desired feed
@@ -499,7 +501,7 @@ class MarketDataService:
             FeedType.CANDLES, config.connector, config.trading_pair, config.interval
         )
 
-        if feed_key not in self._candle_feeds:
+        if feed_key not in self._candle_feeds or self._candle_feed_too_small(feed_key, config):
             lock = self._candle_feed_locks.setdefault(feed_key, asyncio.Lock())
             async with lock:
                 # Validation is a couple of network round trips, so a concurrent caller may
@@ -512,9 +514,28 @@ class MarketDataService:
                     self._candle_feeds[feed_key] = feed
                     self._feed_configs[feed_key] = (FeedType.CANDLES, config)
                     logger.info(f"Created candle feed: {feed_key}")
+                elif self._candle_feed_too_small(feed_key, config):
+                    # The feed key ignores max_records and a feed's buffer is sized once, so a
+                    # feed first created for a few records would cap every later request at that
+                    # size. Replace it with one large enough; the pair was already validated.
+                    old_feed = self._candle_feeds[feed_key]
+                    feed = CandlesFactory.get_candle(config)
+                    feed.start()
+                    self._candle_feeds[feed_key] = feed
+                    self._feed_configs[feed_key] = (FeedType.CANDLES, config)
+                    old_feed.stop()
+                    logger.info(
+                        f"Replaced candle feed {feed_key}: max_records {old_feed.max_records} -> "
+                        f"{config.max_records}"
+                    )
 
         self._last_access_times[feed_key] = time.time()
         return self._candle_feeds[feed_key]
+
+    def _candle_feed_too_small(self, feed_key: str, config: CandlesConfig) -> bool:
+        """Whether the cached feed holds fewer records than this request asks for."""
+        feed = self._candle_feeds.get(feed_key)
+        return feed is not None and feed.max_records < config.max_records
 
     async def get_candles_df(
             self,

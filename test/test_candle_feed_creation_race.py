@@ -23,6 +23,7 @@ class FakeCandleFeed:
 
     def __init__(self, config: CandlesConfig):
         self.config = config
+        self.max_records = config.max_records
         self.started = False
         self.stopped = False
 
