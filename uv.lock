@@ -7,6 +7,9 @@ resolution-markers = [
     "sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
+[manifest]
+overrides = [{ name = "msgpack-python", marker = "sys_platform == 'never'" }]
+
 [[package]]
 name = "aiohappyeyeballs"
 version = "2.7.1"
@@ -1243,7 +1246,7 @@ dependencies = [
     { name = "eth-account" },
     { name = "injective-py" },
     { name = "lighter-sdk" },
-    { name = "msgpack-python" },
+    { name = "msgpack-python", marker = "sys_platform == 'never'" },
     { name = "numba" },
     { name = "numpy" },
     { name = "objgraph" },
