@@ -41,6 +41,14 @@ dev = [
 [tool.uv]
 # No setup.py/Cython build of its own -- uv only needs to manage the dependency venv.
 package = false
+# hummingbot 20261118 depends on "msgpack-python", which on PyPI is a dead alias frozen at
+# 0.5.6. It installs into the same msgpack/ package as msgpack>=1.0 and can overwrite it, and
+# its packb encodes strings of 32+ bytes as raw16 instead of str8. Hyperliquid hashes the
+# msgpack of each signed action, so every order carrying a cloid gets a signature that
+# recovers to a random address ("User or API Wallet 0x... does not exist").
+# hummingbot development already depends on msgpack>=1.0 instead; drop this override once
+# the pinned hummingbot release includes that change.
+override-dependencies = ["msgpack-python; sys_platform == 'never'"]
 
 [tool.black]
 line-length = 130
