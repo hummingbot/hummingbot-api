@@ -577,11 +577,27 @@ class MarketDataService:
         if lock is not None and not lock.locked():
             del self._candle_feed_locks[feed_key]
 
-    def stop_candle_feed(self, config: CandlesConfig):
-        """Stop a specific candle feed."""
+    def get_registered_candle_feed(self, config: CandlesConfig):
+        """The feed currently registered for this config's key, or None. Never creates one."""
         feed_key = self._generate_feed_key(
             FeedType.CANDLES, config.connector, config.trading_pair, config.interval
         )
+        return self._candle_feeds.get(feed_key)
+
+    def stop_candle_feed(self, config: CandlesConfig, feed=None):
+        """
+        Stop a specific candle feed.
+
+        If ``feed`` is given, only stop the registered feed when it is that same feed. A caller
+        holding a feed that has since been replaced (by a request for more records) must not
+        stop the replacement, which other callers are using.
+        """
+        feed_key = self._generate_feed_key(
+            FeedType.CANDLES, config.connector, config.trading_pair, config.interval
+        )
+
+        if feed is not None and self._candle_feeds.get(feed_key) is not feed:
+            return
 
         if feed_key in self._candle_feeds:
             try:
