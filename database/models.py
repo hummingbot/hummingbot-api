@@ -215,6 +215,9 @@ class GatewaySwap(Base):
     # Network and connector info (unified format)
     network = Column(String, nullable=False, index=True)  # chain-network format: solana-mainnet-beta, ethereum-mainnet
     connector = Column(String, nullable=False, index=True)  # jupiter, 0x, etc.
+    # router, amm or clmm when the caller named one ("raydium/amm"); NULL when they gave the
+    # bare name and left the type to Gateway's preference order.
+    trading_type = Column(String, nullable=True)
     wallet_address = Column(String, nullable=False, index=True)
 
     # Swap details

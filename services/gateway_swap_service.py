@@ -40,13 +40,19 @@ class GatewaySwapService(RepositoryService):
         pool_address: Optional[str],
     ) -> None:
         """Record a settled swap. Best-effort: the swap already happened on-chain."""
+        name, _, trading_type = connector.partition("/")
+
         async def _fn(swap_repo):
             swap_data = {
                 "transaction_hash": transaction_hash,
                 "network": network,
                 # Store the base venue name: a swap on "jupiter" and one on
                 # "jupiter/router" are the same venue and must file together.
-                "connector": connector.split("/")[0],
+                "connector": name,
+                # The type the caller named, kept beside it so a confirmation that
+                # arrives later is reported under the surface the swap went to. None
+                # when they gave the bare name: Gateway's preference order chose it.
+                "trading_type": trading_type or None,
                 "wallet_address": wallet_address,
                 "trading_pair": trading_pair,
                 "base_token": base_token,
@@ -84,6 +90,7 @@ class GatewaySwapService(RepositoryService):
                     "network": swap.network,
                     "timestamp": swap.timestamp,
                     "connector": swap.connector,
+                    "trading_type": swap.trading_type,
                     "base_token": swap.base_token,
                     "quote_token": swap.quote_token,
                     "side": swap.side,

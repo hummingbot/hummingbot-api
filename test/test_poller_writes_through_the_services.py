@@ -49,6 +49,7 @@ def _swap(age_seconds=10):
         # A SELL recorded while pending: the base leg is the request, the quote leg a 0
         # placeholder.
         "connector": "jupiter",
+        "trading_type": None,
         "base_token": "SOL",
         "quote_token": "USDC",
         "side": "SELL",

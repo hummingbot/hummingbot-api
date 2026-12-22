@@ -625,8 +625,10 @@ def test_execute_swap_writes_the_same_swap_row():
     assert calls.payload("create_swap") == {
         "transaction_hash": SIGNATURE,
         "network": "solana-mainnet-beta",
-        # The base venue name: "jupiter/router" files under "jupiter".
+        # The base venue name: "jupiter/router" files under "jupiter", and the type the
+        # caller named is kept beside it for a confirmation the poller reports later.
         "connector": "jupiter",
+        "trading_type": "router",
         "wallet_address": WALLET,
         "trading_pair": "SOL-USDC",
         "base_token": "SOL",
@@ -664,6 +666,8 @@ def test_a_submitted_swap_records_placeholders_and_no_gas():
     assert (row["input_amount"], row["output_amount"], row["price"]) == (0.0, 0.01, 0.0)
     assert row["gas_fee"] is None and row["gas_token"] is None
     assert row["pool_address"] is None
+    # A bare connector name names no type.
+    assert (row["connector"], row["trading_type"]) == ("jupiter", None)
     # The response says nothing about a fill it does not know.
     assert response.json()["output_amount"] is None
 

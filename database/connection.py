@@ -94,6 +94,12 @@ class AsyncDatabaseManager:
                 "gateway_amm_positions", "position_rent_refunded",
                 "ALTER TABLE gateway_amm_positions ADD COLUMN position_rent_refunded NUMERIC(30,18)"
             ),
+            # The trading type a swap was sent to, when the caller named one. The poller
+            # reports a late confirmation under it; `connector` keeps the bare venue name.
+            (
+                "gateway_swaps", "trading_type",
+                "ALTER TABLE gateway_swaps ADD COLUMN trading_type VARCHAR"
+            ),
         ]
         for table, column, sql in migrations:
             try:

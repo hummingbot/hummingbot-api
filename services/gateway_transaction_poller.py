@@ -233,12 +233,17 @@ class GatewayTransactionPoller:
 
         Such a row keeps the request-side leg only: the base amount (SELL: input, BUY:
         output), with the quote leg a 0 placeholder.
+
+        Reported under the trading type the caller named, which the row keeps beside the
+        bare venue name. A row without one was sent by bare name, and the reporter
+        resolves it in Gateway's preference order, as the swap itself was.
         """
+        connector = f"{swap['connector']}/{swap['trading_type']}" if swap["trading_type"] else swap["connector"]
         base_amount = swap["input_amount"] if swap["side"] == "SELL" else swap["output_amount"]
         quote_amount = swap["output_amount"] if swap["side"] == "SELL" else swap["input_amount"]
         await self.volume_reporter.report_swap(
             gateway_client=self.gateway_client,
-            connector=swap["connector"],
+            connector=connector,
             transaction_hash=swap["transaction_hash"],
             base=swap["base_token"],
             quote=swap["quote_token"],
