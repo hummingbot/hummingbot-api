@@ -250,9 +250,9 @@ async def get_api_keys(accounts_service: AccountsService = Depends(get_accounts_
     Returns a dict mapping provider name to API key value.
     Example response:
     {
-        "helius": "46951ec2-16af-4fc0-a5df-970b0eb925b7",
-        "infura": "920646320ec3463fa1b5235be9fa48d3",
-        "coingecko": "CG-Rw786jTpNmV1MvRrqpDAHR6r",
+        "helius": "YOUR_HELIUS_API_KEY",
+        "infura": "YOUR_INFURA_PROJECT_ID",
+        "coingecko": "YOUR_COINGECKO_API_KEY",
         "etherscan": ""
     }
     """
