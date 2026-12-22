@@ -247,7 +247,9 @@ class HummingbotDatabase:
             'fees_quote', 'cum_fees_quote', 'net_pnl_quote', 'volume_quote', 'cum_volume_quote'
         ]
 
-        return trades[result_columns].sort_values('timestamp')
+        # Back in time order. The sort is stable so fills that share a timestamp keep the
+        # order their running totals were built in; the summary reads each pair's last row.
+        return trades[result_columns].sort_values('timestamp', kind='stable')
 
     @staticmethod
     def summarize_trade_based_performance(performance: pd.DataFrame) -> Dict[str, Any]:
