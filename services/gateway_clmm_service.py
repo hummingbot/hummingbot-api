@@ -805,8 +805,13 @@ class GatewayCLMMService(RepositoryService):
                 pending.append({
                     "transaction_hash": event.transaction_hash,
                     "timestamp": event.timestamp,
+                    "event_type": event.event_type,
+                    "base_fee_collected": Decimal(str(event.base_fee_collected or 0)),
+                    "quote_fee_collected": Decimal(str(event.quote_fee_collected or 0)),
                     "network": position.network if position else None,
                     "position_address": position.position_address if position else None,
+                    "connector": position.connector if position else None,
+                    "pool_address": position.pool_address if position else None,
                 })
             return pending
 
@@ -840,8 +845,10 @@ class GatewayCLMMService(RepositoryService):
         transaction_hash: str,
         gas_fee: Optional[Decimal] = None,
         gas_token: Optional[str] = None,
-    ) -> None:
+    ) -> bool:
         """Mark an event CONFIRMED and apply the bookkeeping it owes its position.
+
+        Returns whether the CONFIRMED status was written.
 
         Both halves share one session, as they always have. The bookkeeping is guarded
         separately: a position that cannot be booked must not roll back the confirmed
@@ -856,15 +863,16 @@ class GatewayCLMMService(RepositoryService):
             )
             if event is None:
                 logger.warning(f"CLMM event {transaction_hash} confirmed on-chain but has no row to update")
-                return
+                return False
 
             try:
                 await self._book_confirmed_event(clmm_repo, event)
             except Exception as e:
                 logger.error(f"Error updating position from event {event.id}: {e}", exc_info=True)
+            return True
 
-        await self._in_repo_best_effort(
-            _fn, error_message=f"Error confirming CLMM event {transaction_hash}")
+        return await self._in_repo_best_effort(
+            _fn, error_message=f"Error confirming CLMM event {transaction_hash}", default=False)
 
     @staticmethod
     async def _book_confirmed_event(clmm_repo, event) -> None:

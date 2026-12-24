@@ -82,7 +82,9 @@ class AccountsService:
                  trading_service,
                  account_update_interval: int = 5,
                  default_quote: str = "USDT",
-                 gateway_url: str = "http://localhost:15888"):
+                 gateway_url: str = "http://localhost:15888",
+                 *,
+                 volume_reporter):
         """
         Initialize the AccountsService.
 
@@ -137,6 +139,7 @@ class AccountsService:
         self.gateway_tx_poller = GatewayTransactionPoller(
             db_manager=self.db_manager,
             gateway_client=self.gateway_client,
+            volume_reporter=volume_reporter,
             poll_interval=10,  # Poll every 10 seconds for transactions
             position_poll_interval=60,  # Poll every 1 minute for positions
             max_retry_age=3600  # Stop retrying after 1 hour

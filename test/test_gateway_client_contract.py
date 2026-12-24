@@ -164,6 +164,24 @@ async def test_quote_swap_omits_slippage_when_unset(client_and_calls):
 
 
 @pytest.mark.asyncio
+async def test_a_router_swap_sends_no_connector_specific_default(client_and_calls):
+    """The generated router model defaults approximateIfNoExactOut to True; sending that
+    default made Gateway reject every uniswap/0x/pancakeswap router swap, since the field
+    is only accepted by the Solana routers. Only fields the caller set go out."""
+    client, calls = client_and_calls
+    await client.quote_swap(
+        connector="uniswap/router", chain_network="ethereum-mainnet",
+        base_asset="USDC", quote_asset="WETH", amount=4, side="SELL",
+    )
+    await client.execute_swap(
+        connector="uniswap/router", chain_network="ethereum-mainnet", wallet_address="0xW",
+        base_asset="USDC", quote_asset="WETH", amount=4, side="SELL",
+    )
+    assert "approximateIfNoExactOut" not in calls[0]["params"]
+    assert "approximateIfNoExactOut" not in calls[1]["json"]
+
+
+@pytest.mark.asyncio
 async def test_quote_swap_extra_params_bool_as_query_string(client_and_calls):
     """approximateIfNoExactOut rides extra_params; aiohttp needs query values as strings,
     and Gateway's schema coerces 'false' back to boolean."""
@@ -525,3 +543,25 @@ async def test_clmm_create_pool_meteora_extras(client_and_calls):
     assert c["json"]["feeBps"] == 20
     assert c["json"]["initialPrice"] == 100.0
     assert "ammConfigIndex" not in c["json"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_token_symbol_matches_an_evm_address_in_any_case(client_and_calls):
+    """Gateway lists EVM tokens lowercase and pool-info returns them checksummed; the two
+    name the same token. Solana's base58 addresses are case-sensitive and must stay exact."""
+    client, _ = client_and_calls
+
+    async def tokens(chain, network):
+        return {"tokens": [
+            {"symbol": "WETH", "address": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"},
+            {"symbol": "SOL", "address": "So11111111111111111111111111111111111111112"},
+        ]}
+    client.get_tokens = tokens
+
+    assert await client.resolve_token_symbol(
+        "ethereum", "mainnet", "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2") == "WETH"
+    assert await client.resolve_token_symbol(
+        "solana", "mainnet-beta", "So11111111111111111111111111111111111111112") == "SOL"
+    assert await client.resolve_token_symbol(
+        "solana", "mainnet-beta", "so11111111111111111111111111111111111111112") == \
+        "so11111111111111111111111111111111111111112"

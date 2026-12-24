@@ -52,6 +52,16 @@ _EXECUTE_SWAP_REQUESTS = {
 }
 
 
+def _token_address_key(address: str) -> str:
+    """A token address as a lookup key.
+
+    EVM addresses are case-insensitive hex, and Gateway's token list stores them lowercase
+    while pool-info returns them checksummed (mixed case), so an exact match misses every
+    EVM pool. Solana's base58 addresses are case-sensitive and are kept as given.
+    """
+    return address.lower() if address.startswith("0x") else address
+
+
 def _wire_str(value: Any) -> str:
     """A query value as text, keeping whole numbers whole.
 
@@ -72,13 +82,16 @@ def _query(request: Any) -> Dict[str, str]:
     """A request model as query parameters.
 
     Everything is stringified because aiohttp rejects a non-string query value, and
-    Gateway coerces the strings back per its schema. Fields left as None are dropped:
-    Gateway applies its own default for an absent parameter, which is not the same as
-    being told the value is null.
+    Gateway coerces the strings back per its schema. Only fields the caller set are
+    sent, and None is dropped: Gateway applies its own default for an absent parameter,
+    which is not the same as being told the value is null. A generated model's own
+    default is Gateway's default at generation time, so sending it asserts a value no
+    caller chose — and Gateway rejects a connector-specific default (such as the router's
+    approximateIfNoExactOut) on a connector that does not take it.
     """
     return {
         key: _wire_str(value)
-        for key, value in request.model_dump(by_alias=True, exclude_none=True).items()
+        for key, value in request.model_dump(by_alias=True, exclude_none=True, exclude_unset=True).items()
     }
 
 
@@ -88,11 +101,12 @@ def _body(request: Any) -> Dict[str, Any]:
     Dumped in python mode and widened here rather than with ``mode="json"``, which
     renders Decimal as a string. Gateway declares these fields as `type: number` — its
     `decimal` format tells a client to *hold* the value as a decimal, not to send it as
-    text — so a string would arrive as the wrong JSON type.
+    text — so a string would arrive as the wrong JSON type. Only fields the caller set
+    are sent; see ``_query``.
     """
     return {
         key: (float(value) if isinstance(value, Decimal) else value)
-        for key, value in request.model_dump(by_alias=True, exclude_none=True).items()
+        for key, value in request.model_dump(by_alias=True, exclude_none=True, exclude_unset=True).items()
     }
 
 
@@ -451,7 +465,7 @@ class GatewayClient:
         if key not in self._token_symbols:
             listing = check_gateway_error(await self.get_tokens(chain, network))
             self._token_symbols[key] = {
-                token["address"]: token["symbol"]
+                _token_address_key(token["address"]): token["symbol"]
                 for token in listing.get("tokens", [])
                 if token.get("address") and token.get("symbol")
             }
@@ -468,7 +482,7 @@ class GatewayClient:
         """
         if not address:
             return ""
-        return (await self._get_token_symbols(chain, network)).get(address, address)
+        return (await self._get_token_symbols(chain, network)).get(_token_address_key(address), address)
 
     async def add_token(self, chain: str, network: str, address: str, symbol: str, name: str, decimals: int) -> Dict:
         """Add a custom token to Gateway's token list"""

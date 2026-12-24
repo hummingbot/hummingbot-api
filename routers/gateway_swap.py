@@ -11,7 +11,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from deps import get_accounts_service, get_gateway_swap_service, require_gateway_online
+from deps import get_accounts_service, get_gateway_swap_service, get_volume_reporter, require_gateway_online
 from models import SwapExecuteQuoteRequest, SwapExecuteRequest, SwapExecuteResponse, SwapQuoteRequest, SwapQuoteResponse
 from routers.gateway_extras import (
     ExtraParamsSpec,
@@ -22,6 +22,7 @@ from routers.gateway_extras import (
 from services.accounts_service import AccountsService
 from services.gateway_client import GatewayError, check_gateway_error, get_native_gas_token
 from services.gateway_swap_service import GatewaySwapService
+from services.volume_metrics import VolumeMetricsReporter
 from utils.trading_pair import split_trading_pair
 
 logger = logging.getLogger(__name__)
@@ -122,6 +123,7 @@ async def _record_and_report_swap(
     result: dict,
     swap_service: GatewaySwapService,
     accounts_service: AccountsService,
+    volume_reporter: VolumeMetricsReporter,
     connector: str,
     network: str,
     wallet_address: str,
@@ -214,6 +216,24 @@ async def _record_and_report_swap(
         pool_address=data.get("poolAddress"),
     )
 
+    # Volume is reported once the swap is confirmed: here when Gateway confirmed it
+    # inline, otherwise by the transaction poller when the SUBMITTED row confirms.
+    # Without a fill, the base leg is the request and the quote leg a 0 placeholder,
+    # which the reporter prices through the base leg.
+    if tx_status == "CONFIRMED":
+        base_amount, quote_amount = (
+            (input_amount, output_amount) if side == "SELL" else (output_amount, input_amount)
+        )
+        await volume_reporter.report_swap(
+            gateway_client=accounts_service.gateway_client,
+            connector=connector,
+            transaction_hash=transaction_hash,
+            base=base,
+            quote=quote,
+            base_amount=base_amount,
+            quote_amount=quote_amount,
+        )
+
     return SwapExecuteResponse(
         transaction_hash=transaction_hash,
         trading_pair=trading_pair,
@@ -234,7 +254,8 @@ async def _record_and_report_swap(
 async def execute_swap(
     request: SwapExecuteRequest,
     accounts_service: AccountsService = Depends(get_accounts_service),
-    swap_service: GatewaySwapService = Depends(get_gateway_swap_service)
+    swap_service: GatewaySwapService = Depends(get_gateway_swap_service),
+    volume_reporter: VolumeMetricsReporter = Depends(get_volume_reporter),
 ):
     """
     Execute a swap transaction via router (Jupiter, 0x).
@@ -284,6 +305,7 @@ async def execute_swap(
             result=result,
             swap_service=swap_service,
             accounts_service=accounts_service,
+            volume_reporter=volume_reporter,
             connector=request.connector,
             network=request.network,
             wallet_address=wallet_address,
@@ -339,7 +361,8 @@ async def get_swap_status(
 async def execute_swap_quote(
     request: SwapExecuteQuoteRequest,
     accounts_service: AccountsService = Depends(get_accounts_service),
-    swap_service: GatewaySwapService = Depends(get_gateway_swap_service)
+    swap_service: GatewaySwapService = Depends(get_gateway_swap_service),
+    volume_reporter: VolumeMetricsReporter = Depends(get_volume_reporter),
 ):
     """
     Execute a quote returned by /swap/quote, by its quote_id.
@@ -384,6 +407,7 @@ async def execute_swap_quote(
             result=result,
             swap_service=swap_service,
             accounts_service=accounts_service,
+            volume_reporter=volume_reporter,
             connector=request.connector,
             network=request.network,
             wallet_address=wallet_address,

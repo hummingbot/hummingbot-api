@@ -29,6 +29,7 @@ from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState
 from hummingbot.core.utils.async_utils import safe_ensure_future
 
 from services.perpetual_trading_service import sync_position_mode
+from services.volume_metrics import flush_log_server_client
 from utils.file_system import fs_util
 from utils.hummingbot_api_config_adapter import HummingbotAPIConfigAdapter
 from utils.security import BackendAPISecurity
@@ -56,8 +57,10 @@ class UnifiedConnectorService:
     order_book_tracker running), falling back to data connector otherwise.
     """
 
-    METRICS_ACTIVATION_INTERVAL = Decimal("900")  # 15 minutes
     METRICS_VALUATION_TOKEN = "USDT"
+    # How often every metrics collector is ticked. A collector only dispatches once its
+    # activation interval has passed, so this just has to be well under that interval.
+    METRICS_TICK_INTERVAL = 10.0
 
     def __init__(self, secrets_manager: ETHKeyFileSecretManger, db_manager=None):
         self.secrets_manager = secrets_manager
@@ -81,13 +84,37 @@ class UnifiedConnectorService:
         # Connector settings cache
         self._conn_settings = AllConnectorSettings.get_connector_settings()
 
-        # Rate provider for trade-volume telemetry (set to MarketDataService by main on startup).
-        # Exposes get_pair_rate(pair) -> Decimal, the RateOracle-compatible interface.
+        # Trade-volume telemetry, configured by main on startup through configure_metrics().
+        # The rate provider exposes `async stored_or_live_rate(pair)`, the interface
+        # TradeVolumeMetricCollector calls.
         self._rate_provider = None
+        self._metrics_enabled = False
+        self._metrics_activation_interval: Optional[Decimal] = None
+        self._metrics_tick_task: Optional[asyncio.Task] = None
 
-    def set_rate_provider(self, rate_provider):
-        """Set the rate provider used by trade-volume telemetry (MarketDataService)."""
+    def configure_metrics(self, *, enabled: bool, activation_interval: Decimal, rate_provider):
+        """Set up trade-volume telemetry: whether it runs, how often it sends, how it prices."""
+        self._metrics_enabled = enabled
+        self._metrics_activation_interval = activation_interval
         self._rate_provider = rate_provider
+
+    def start(self):
+        """Start the loop that ticks every metrics collector."""
+        self._metrics_tick_task = asyncio.create_task(self._metrics_tick_loop())
+
+    async def _metrics_tick_loop(self):
+        """Tick every collector so its activation interval can elapse and it dispatches.
+
+        TradeVolumeMetricCollector only sends from tick(); nothing else in the API calls it.
+        """
+        while True:
+            now = time.time()
+            for cache_key, collector in list(self._metrics_collectors.items()):
+                try:
+                    collector.tick(now)
+                except Exception as e:
+                    logger.warning(f"Metrics collector tick failed for {cache_key}: {e}", exc_info=True)
+            await asyncio.sleep(self.METRICS_TICK_INTERVAL)
 
     def _is_perpetual_connector(self, connector: ConnectorBase) -> bool:
         """Check if connector is a perpetual derivative connector.
@@ -1286,17 +1313,15 @@ class UnifiedConnectorService:
         if "_paper_trade" in connector_name:
             return
 
+        if not self._metrics_enabled:
+            return
+
         try:
             instance_id = f"{account_name}_hbotapi"
-            rate_provider = self._rate_provider
-            if rate_provider is None:
-                logger.debug(f"No rate provider set, skipping trade-volume metrics for {connector_name}")
-                return
-
             metrics_collector = TradeVolumeMetricCollector(
                 connector=connector,
-                activation_interval=self.METRICS_ACTIVATION_INTERVAL,
-                rate_provider=rate_provider,
+                activation_interval=self._metrics_activation_interval,
+                rate_provider=self._rate_provider,
                 instance_id=instance_id,
                 valuation_token=self.METRICS_VALUATION_TOKEN
             )
@@ -1467,10 +1492,9 @@ class UnifiedConnectorService:
 
         if cache_key in self._metrics_collectors:
             try:
-                self._metrics_collectors[cache_key].stop()
-                del self._metrics_collectors[cache_key]
+                await self._stop_metrics_collector(self._metrics_collectors.pop(cache_key))
             except Exception as e:
-                logger.error(f"Error stopping metrics: {e}")
+                logger.warning(f"Error stopping metrics for {cache_key}: {e}", exc_info=True)
 
         # Stop connector network
         if account_name in self._trading_connectors:
@@ -1481,8 +1505,25 @@ class UnifiedConnectorService:
 
         logger.info(f"Stopped trading connector {account_name}/{connector_name}")
 
+    @staticmethod
+    async def _stop_metrics_collector(collector: TradeVolumeMetricCollector):
+        """Send the collector's unsent volume, then stop it.
+
+        collector.stop() fires its final collection as a future and stops the dispatcher in
+        the same breath, so the last fills would race the shutdown. The collection is
+        awaited here, and the queued request sent, before the dispatcher goes away.
+        """
+        collector.trigger_metrics_collection_process()
+        await collector._last_executed_collection_process
+        collector.stop()
+        await flush_log_server_client(collector._dispatcher)
+
     async def stop_all(self):
         """Stop all connectors and services."""
+        if self._metrics_tick_task is not None:
+            self._metrics_tick_task.cancel()
+            self._metrics_tick_task = None
+
         # Stop all trading connectors
         for account_name, connectors in list(self._trading_connectors.items()):
             for connector_name in list(connectors.keys()):

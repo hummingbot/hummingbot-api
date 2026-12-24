@@ -19,6 +19,7 @@ from services.self_upgrade import SelfUpgradeService
 from services.trading_history_service import TradingHistoryService
 from services.trading_service import TradingService
 from services.unified_connector_service import UnifiedConnectorService
+from services.volume_metrics import VolumeMetricsReporter
 from services.websocket_manager import WebSocketManager
 from utils.bot_archiver import BotArchiver
 
@@ -135,3 +136,8 @@ def get_backtesting_service(request: Request) -> BacktestingService:
 def get_websocket_manager(request: Request) -> WebSocketManager:
     """Get WebSocketManager from app state."""
     return request.app.state.websocket_manager
+
+
+def get_volume_reporter(request: Request) -> VolumeMetricsReporter:
+    """Get the VolumeMetricsReporter from app state."""
+    return request.app.state.volume_reporter

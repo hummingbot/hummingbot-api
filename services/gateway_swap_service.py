@@ -40,13 +40,19 @@ class GatewaySwapService(RepositoryService):
         pool_address: Optional[str],
     ) -> None:
         """Record a settled swap. Best-effort: the swap already happened on-chain."""
+        name, _, trading_type = connector.partition("/")
+
         async def _fn(swap_repo):
             swap_data = {
                 "transaction_hash": transaction_hash,
                 "network": network,
                 # Store the base venue name: a swap on "jupiter" and one on
                 # "jupiter/router" are the same venue and must file together.
-                "connector": connector.split("/")[0],
+                "connector": name,
+                # The type the caller named, kept beside it so a confirmation that
+                # arrives later is reported under the surface the swap went to. None
+                # when they gave the bare name: Gateway's preference order chose it.
+                "trading_type": trading_type or None,
                 "wallet_address": wallet_address,
                 "trading_pair": trading_pair,
                 "base_token": base_token,
@@ -83,6 +89,13 @@ class GatewaySwapService(RepositoryService):
                     "transaction_hash": swap.transaction_hash,
                     "network": swap.network,
                     "timestamp": swap.timestamp,
+                    "connector": swap.connector,
+                    "trading_type": swap.trading_type,
+                    "base_token": swap.base_token,
+                    "quote_token": swap.quote_token,
+                    "side": swap.side,
+                    "input_amount": Decimal(str(swap.input_amount)),
+                    "output_amount": Decimal(str(swap.output_amount)),
                 }
                 for swap in swaps
             ]
@@ -97,12 +110,12 @@ class GatewaySwapService(RepositoryService):
         error_message: Optional[str] = None,
         gas_fee: Optional[Decimal] = None,
         gas_token: Optional[str] = None,
-    ) -> None:
+    ) -> bool:
         """Record what polling the chain found for a submitted swap.
 
         Best-effort like every other write here: the swap settled (or did not) on-chain
         regardless, and a database problem must not stop the poll cycle reaching the
-        rest of the pending book.
+        rest of the pending book. Returns whether the status was written.
         """
         async def _fn(swap_repo):
             await swap_repo.update_swap_status(
@@ -112,9 +125,11 @@ class GatewaySwapService(RepositoryService):
                 gas_fee=gas_fee,
                 gas_token=gas_token,
             )
+            return True
 
-        await self._in_repo_best_effort(
-            _fn, error_message=f"Error recording {status} status for swap {transaction_hash}")
+        return await self._in_repo_best_effort(
+            _fn, error_message=f"Error recording {status} status for swap {transaction_hash}",
+            default=False)
 
     async def get_swap(self, transaction_hash: str) -> Optional[Dict[str, Any]]:
         """One swap by transaction hash, or None when there is no such row.
