@@ -829,6 +829,16 @@ class UnifiedConnectorService:
                     connector._lost_orders_update_polling_loop()
                 )
 
+            # Perpetual connectors: start_network() also starts the funding info pipeline, which this
+            # path skips. The order book tracker still subscribes to the funding channel (e.g.
+            # Hyperliquid activeAssetCtx), so without these consumers every message is buffered forever
+            # in the data source's unbounded funding info asyncio.Queue. stop_network() cancels both.
+            perpetual_trading = getattr(connector, '_perpetual_trading', None)
+            if perpetual_trading is not None:
+                perpetual_trading.start()
+            if hasattr(connector, '_listen_for_funding_info'):
+                connector._funding_info_listener_task = safe_ensure_future(connector._listen_for_funding_info())
+
             # For gateway connectors, call start_network() which handles chain/network detection
             if hasattr(connector, 'start_network') and not hasattr(connector, '_trading_rules_polling_loop'):
                 await connector.start_network()
