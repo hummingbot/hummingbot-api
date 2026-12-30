@@ -9,6 +9,7 @@ import time
 from decimal import Decimal
 from typing import TYPE_CHECKING, Dict, List, Optional, Set
 
+from fastapi import HTTPException
 from hummingbot.connector.connector_base import ConnectorBase
 from hummingbot.core.data_type.common import OrderType, PositionAction
 
@@ -140,14 +141,22 @@ class AccountTradingInterface:
             if connector and hasattr(connector, 'order_book_tracker'):
                 tracker = connector.order_book_tracker
                 if trading_pair in tracker.order_books:
+                    book_ready = False
                     try:
                         ob = tracker.order_books[trading_pair]
                         bids, asks = ob.snapshot
-                        if len(bids) > 0 and len(asks) > 0:
-                            logger.debug(f"Market {connector_name}/{trading_pair} already active with valid order book")
-                            return
+                        book_ready = len(bids) > 0 and len(asks) > 0
                     except Exception:
                         pass
+                    if book_ready:
+                        # A per-pair-rules connector can have a healthy order book and the
+                        # pair registered yet no trading rule (e.g. after an earlier rules
+                        # fetch failed). Never hand an executor a pair without a rule.
+                        await self._register_trading_pair_with_connector(
+                            connector, trading_pair, connector_name
+                        )
+                        logger.debug(f"Market {connector_name}/{trading_pair} already active with valid order book")
+                        return
             # Order book not ready, need to re-initialize
             logger.info(f"Market {connector_name}/{trading_pair} tracked but order book not ready, re-initializing")
 
@@ -172,8 +181,8 @@ class AccountTradingInterface:
 
         logger.info(f"Order book initialized successfully for {connector_name}/{trading_pair}")
 
-        # Register trading pair with connector
-        self._register_trading_pair_with_connector(connector, trading_pair)
+        # Register trading pair with connector and load its trading rule if missing
+        await self._register_trading_pair_with_connector(connector, trading_pair, connector_name)
 
         # Cheap re-read: picks up a mode changed on the exchange, or a read that failed at init
         await sync_position_mode(connector)
@@ -222,21 +231,62 @@ class AccountTradingInterface:
 
         logger.info(f"Removed market {connector_name}/{trading_pair}")
 
-    def _register_trading_pair_with_connector(
+    async def _register_trading_pair_with_connector(
         self,
         connector: ConnectorBase,
-        trading_pair: str
+        trading_pair: str,
+        connector_name: Optional[str] = None
     ):
         """
         Register a trading pair with the connector's internal structures.
 
+        Connectors are created with trading_pairs=[], so connectors that build trading
+        rules per pair (e.g. xrpl queries the ledger for each pair in
+        self._trading_pairs) start with an empty trading_rules dict, and subscribing the
+        order book does not build a rule. An executor created on such a pair then dies in
+        on_start (validate_sufficient_balance -> self._trading_rules[trading_pair] ->
+        KeyError) although the API reported it as created. So after registering a
+        dynamically added pair, load its trading rule and refuse to hand the pair to an
+        executor while the rule is still missing (#208).
+
         Args:
             connector: The connector instance (ExchangePyBase)
             trading_pair: Trading pair to register
+            connector_name: Connector name for error messages (defaults to class name)
         """
         if trading_pair not in connector._trading_pairs:
             connector._trading_pairs.append(trading_pair)
             logger.debug(f"Registered {trading_pair} with connector {type(connector).__name__}")
+
+        name = connector_name or type(connector).__name__
+        trading_rules = getattr(connector, "trading_rules", None)
+        # Gateway/non-exchange connectors have no trading rules at all.
+        if trading_rules is None or trading_pair in trading_rules:
+            return
+        if not getattr(connector, "is_trading_required", False):
+            # Data connectors never place orders; don't pay for a rule fetch on their behalf.
+            return
+
+        refresh_error = None
+        try:
+            await connector._update_trading_rules()
+        except Exception as e:
+            refresh_error = e
+            logger.warning(
+                f"Could not refresh trading rules for {name} after registering {trading_pair}: {e}"
+            )
+
+        if trading_pair in connector.trading_rules:
+            return
+        if refresh_error is not None:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Could not load trading rules for {trading_pair} on {name}: {refresh_error}. Please try again."
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=f"Trading pair '{trading_pair}' has no trading rule on {name}."
+        )
 
     # ========================================
     # ScriptStrategyBase-compatible methods
