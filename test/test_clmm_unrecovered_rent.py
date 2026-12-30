@@ -84,9 +84,9 @@ def test_the_unrecovered_rent_is_its_own_field():
 
 
 def test_the_difference_is_exact_in_decimal():
-    assert unrecovered_position_rent(RENT_LOCKED, RENT_REFUNDED) == RENT_UNRECOVERED
+    assert unrecovered_position_rent("CLOSED", RENT_LOCKED, RENT_REFUNDED) == RENT_UNRECOVERED
     # Floats, as the executor path hands them over, must not smear the last digits.
-    assert unrecovered_position_rent(0.01836676, 0.00356616) == RENT_UNRECOVERED
+    assert unrecovered_position_rent("CLOSED", 0.01836676, 0.00356616) == RENT_UNRECOVERED
 
 
 def test_a_full_refund_reports_zero_not_none():
@@ -107,6 +107,16 @@ def test_a_full_refund_reports_zero_not_none():
 def test_unmeasured_rent_is_none_and_leaves_pnl_alone(rent, refunded):
     result = _to_dict(position_rent=rent, position_rent_refunded=refunded)
 
+    assert result["position_rent_unrecovered"] is None
+    assert result["pnl_summary"]["unrecovered_rent_quote"] is None
+    assert result["pnl_summary"]["total_pnl_quote"] == 0.0
+
+
+def test_a_position_not_yet_marked_closed_reports_no_loss():
+    """A confirmed close stores the refund before the poller marks the row CLOSED."""
+    result = _to_dict(status="OPEN", closed_at=None)
+
+    assert result["position_rent_refunded"] == pytest.approx(0.00356616)
     assert result["position_rent_unrecovered"] is None
     assert result["pnl_summary"]["unrecovered_rent_quote"] is None
     assert result["pnl_summary"]["total_pnl_quote"] == 0.0
@@ -183,7 +193,10 @@ def test_amm_positions_report_the_same_field():
 
     assert repository.position_to_dict(position)["position_rent_unrecovered"] == pytest.approx(0.0148006)
 
-    position.position_rent_refunded = None
+    position.status = "OPEN"  # e.g. liquidity added back to a position closed before
+    assert repository.position_to_dict(position)["position_rent_unrecovered"] is None
+
+    position.status, position.position_rent_refunded = "CLOSED", None
     assert repository.position_to_dict(position)["position_rent_unrecovered"] is None
 
 

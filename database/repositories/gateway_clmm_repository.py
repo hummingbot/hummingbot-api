@@ -15,7 +15,7 @@ LIQUIDITY_EVENT_TYPES = ("ADD_LIQUIDITY", "REMOVE_LIQUIDITY")
 WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
 
 
-def unrecovered_position_rent(position_rent, position_rent_refunded) -> Optional[Decimal]:
+def unrecovered_position_rent(status: Optional[str], position_rent, position_rent_refunded) -> Optional[Decimal]:
     """Rent locked on open that the close did not give back, in the chain's native token.
 
     Closing a position does not always return everything that opening it locked. Raydium
@@ -23,10 +23,12 @@ def unrecovered_position_rent(position_rent, position_rent_refunded) -> Optional
     0.01836676 SOL locked only 0.00356616 SOL (token account + personal position) comes
     back, and 0.0148006 SOL is spent for good.
 
-    None unless both figures were measured: a position that is still open has no refund
-    yet, and a NULL column means "not measured", which is not the same as zero.
+    None unless the row is CLOSED and both figures were measured. The refund can be stored
+    while the row is still OPEN, between a confirmed close and the poller marking it, and
+    until then the row still shows its liquidity: no loss is reported yet. A NULL column
+    means "not measured", which is not the same as zero.
     """
-    if position_rent is None or position_rent_refunded is None:
+    if status != "CLOSED" or position_rent is None or position_rent_refunded is None:
         return None
     return Decimal(str(position_rent)) - Decimal(str(position_rent_refunded))
 
@@ -499,7 +501,8 @@ class GatewayCLMMRepository:
     def position_to_dict(self, position: GatewayCLMMPosition) -> Dict:
         """Convert GatewayCLMMPosition model to dictionary format with enhanced PnL calculation."""
         pnl_summary = None
-        unrecovered_rent = unrecovered_position_rent(position.position_rent, position.position_rent_refunded)
+        unrecovered_rent = unrecovered_position_rent(
+            position.status, position.position_rent, position.position_rent_refunded)
 
         # Get prices for PnL calculation
         entry_price = float(position.entry_price) if position.entry_price is not None else None

@@ -172,7 +172,7 @@ class GatewayAMMRepository:
             "position_rent": num(position.position_rent),
             "position_rent_refunded": num(position.position_rent_refunded),
             "position_rent_unrecovered": num(unrecovered_position_rent(
-                position.position_rent, position.position_rent_refunded)),
+                position.status, position.position_rent, position.position_rent_refunded)),
             "entry_price": num(position.entry_price),
             "current_price": num(position.current_price),
         }
