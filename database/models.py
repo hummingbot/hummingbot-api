@@ -285,11 +285,13 @@ class GatewayCLMMPosition(Base):
     initial_base_token_amount = Column(Numeric(precision=30, scale=18), nullable=True)
     initial_quote_token_amount = Column(Numeric(precision=30, scale=18), nullable=True)
 
-    # Position rent (SOL locked for position NFT, returned on close)
+    # Position rent: native token locked for the position's accounts on open. Not all of
+    # it is returned on close (Raydium CLMM burns the position NFT's mint and metadata).
     position_rent = Column(Numeric(precision=30, scale=18), nullable=True)
     # What the chain actually refunded when the position account was closed. Kept
     # alongside position_rent rather than replacing it so the two can be compared —
-    # a close refunding less than was locked means an account was left behind.
+    # a close refunding less than was locked means rent was spent: an account was
+    # burned or left behind. The difference is reported as position_rent_unrecovered.
     position_rent_refunded = Column(Numeric(precision=30, scale=18), nullable=True)
 
     # Current liquidity amounts
@@ -387,7 +389,7 @@ class GatewayAMMPosition(Base):
     quote_token_amount = Column(Numeric(precision=30, scale=18), nullable=False, default=0)
     lp_token_amount = Column(Numeric(precision=30, scale=18), nullable=True)
 
-    # Rent for the position account, locked on open and returned by the chain on close.
+    # Rent for the position account, locked on open and returned, in full or in part, on close.
     # DAMM v2 positions are NFTs with their own account, so they carry rent exactly as
     # CLMM positions do — it is not liquidity, and a close that refunds less than was
     # locked means an account was left behind.

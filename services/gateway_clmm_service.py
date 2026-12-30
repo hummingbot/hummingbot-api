@@ -605,6 +605,15 @@ class GatewayCLMMService(RepositoryService):
                 quote_fee_pending=Decimal("0")
             )
 
+            # The refund is known from the confirmed close itself, so it is stored here
+            # and not only once the position is verified gone below: when Gateway still
+            # lists it at that point, the poller closes the row later without this figure.
+            if position_rent_refunded is not None:
+                await clmm_repo.record_position_rent(
+                    position_address,
+                    position_rent_refunded=Decimal(str(position_rent_refunded))
+                )
+
             # Update current_price with close price
             if close_price:
                 await clmm_repo.update_position_liquidity(

@@ -8,6 +8,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models import GatewayAMMEvent, GatewayAMMPosition
+from database.repositories.gateway_clmm_repository import unrecovered_position_rent
 
 logger = logging.getLogger(__name__)
 
@@ -165,10 +166,13 @@ class GatewayAMMRepository:
             "quote_token_amount": num(position.quote_token_amount),
             "lp_token_amount": num(position.lp_token_amount),
             # Rent locked at open and what came back at close, kept apart so the two can
-            # be compared: a refund short of what was locked means an account was left
-            # behind. Neither is liquidity, so neither is in the amounts above.
+            # be compared, with the difference reported as its own figure: a refund short
+            # of what was locked is rent that was spent (an account burned or left
+            # behind). None of the three is liquidity, so none is in the amounts above.
             "position_rent": num(position.position_rent),
             "position_rent_refunded": num(position.position_rent_refunded),
+            "position_rent_unrecovered": num(unrecovered_position_rent(
+                position.status, position.position_rent, position.position_rent_refunded)),
             "entry_price": num(position.entry_price),
             "current_price": num(position.current_price),
         }

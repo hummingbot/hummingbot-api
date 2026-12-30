@@ -74,7 +74,7 @@ class AsyncDatabaseManager:
                 "position_holds", "cum_fees_quote",
                 "ALTER TABLE position_holds ADD COLUMN cum_fees_quote NUMERIC(30,18) NOT NULL DEFAULT 0"
             ),
-            # Position-account rent, locked on open and refunded on close. create_all only
+            # Position-account rent, locked on open and refunded (not always in full) on close. create_all only
             # creates missing tables, so a model gaining a column reaches an existing
             # database only through this list. Both position tables carry the pair: DAMM v2
             # positions are NFTs with their own account, exactly like CLMM ones.
