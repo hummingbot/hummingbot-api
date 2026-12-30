@@ -82,6 +82,9 @@ def _repo_class(calls, position=None, failing=False):
         async def update_position_liquidity(self, **kwargs):
             calls.append(("update_position_liquidity", kwargs))
 
+        async def record_position_rent(self, address, **kwargs):
+            calls.append(("record_position_rent", {"position_address": address, **kwargs}))
+
         async def close_position(self, address, **kwargs):
             calls.append(("close_position", {"position_address": address, **kwargs}))
 
@@ -560,11 +563,46 @@ def test_close_releases_the_session_before_waiting_for_propagation(monkeypatch):
     assert timeline.count("sleep") == 1
     assert timeline[-3:] == ["sleep", "session_open", "session_close"]
     # And the same rows still land, in the same order.
-    assert calls.names()[-5:] == [
+    assert calls.names()[-6:] == [
         "get_position_by_address", "create_event",
-        "update_position_fees", "update_position_liquidity",
+        "update_position_fees", "record_position_rent", "update_position_liquidity",
         "close_position",
     ]
+
+
+@pytest.mark.parametrize("position_info", [
+    {"address": POSITION},                              # still listed: propagation is slow
+    {"error": "Service unavailable", "status": 503},    # the check itself failed
+])
+def test_a_confirmed_close_keeps_its_refund_when_the_row_is_closed_later(monkeypatch, position_info):
+    """Only this route sees the refund: the poller that closes the row later has no figure for it."""
+    import services.gateway_clmm_service as service_module
+
+    monkeypatch.setattr(service_module.asyncio, "sleep", AsyncMock())
+
+    calls = RepoCalls()
+    accounts_service = _accounts_service(
+        clmm_positions_owned=[{"address": POSITION, "price": 198.0}],
+        clmm_close_position={"signature": SIGNATURE, "status": 1, "data": {"positionRentRefunded": 0.00356616}},
+        clmm_position_info=position_info,
+    )
+    client = _client(
+        accounts_service,
+        clmm_service=_service(GatewayCLMMService, calls, position=_stored_position()),
+    )
+
+    response = client.post("/gateway/clmm/close", json={
+        "connector": "raydium",
+        "network": "solana-mainnet-beta",
+        "position_address": POSITION,
+    })
+    assert response.status_code == 200
+
+    assert "close_position" not in calls.names()
+    assert calls.payload("record_position_rent") == {
+        "position_address": POSITION,
+        "position_rent_refunded": Decimal("0.00356616"),
+    }
 
 
 def test_a_failed_close_mutates_nothing_but_still_files_the_event():
@@ -588,6 +626,7 @@ def test_a_failed_close_mutates_nothing_but_still_files_the_event():
     assert calls.payload("create_event")["status"] == "FAILED"
     # No fee booking, no price update, no close: a reverted close changes nothing.
     assert "update_position_fees" not in calls.names()
+    assert "record_position_rent" not in calls.names()
     assert "close_position" not in calls.names()
 
 
